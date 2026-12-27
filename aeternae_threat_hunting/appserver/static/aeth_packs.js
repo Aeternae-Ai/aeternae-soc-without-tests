@@ -31,7 +31,7 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
 
   /*expack:start*/
   var SEVERITIES = ['critical', 'high', 'medium', 'low'], PER_SEARCH = 15, NOISE = 10;
-  var WRITES = /\|\s*(delete|outputlookup|outputcsv|collect|mcollect|meventcollect|tscollect|sendemail|sendalert|script|run|runshellscript|dbxquery|rest|map|loadjob)\b/i;
+  var WRITES = /\|\s*(delete|outputlookup|outputcsv|collect|mcollect|meventcollect|tscollect|sendemail|sendalert|script|run(?:shellscript)?|dbxquery|rest|map|loadjob)\b/i;
   var TAIL = ' | lookup aeth_rule_state rule_id AS aeth_rule_id OUTPUT state AS aeth_state | where isnull(aeth_state) OR aeth_state!="off" | fields - aeth_state' +
     ' | lookup aeth_pack_rules rule_id AS aeth_rule_id OUTPUT title AS aeth_rule severity AS aeth_severity mitre AS aeth_mitre spl AS aeth_spl';
   function ruleId(packId, detId) { return 'pack:' + packId + ':' + detId; }
@@ -189,6 +189,8 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
     function row(what, state, text) { rows.push({ what: what, state: state, text: text }); }
     row('App', seen.version === m.version && String(seen.build) === String(m.build) ? 'ok' : 'differs', 'Installed ' + seen.version + ' build ' + seen.build + (seen.version === m.version && String(seen.build) === String(m.build) ? '.' : '; this page belongs to ' + m.version + ' build ' + m.build + '. Reload the page; if it stays, install the package again.'));
     row('Splunk', (m.tested || []).indexOf(seen.splunk) >= 0 ? 'ok' : 'you', 'Splunk ' + seen.splunk + ((m.tested || []).indexOf(seen.splunk) >= 0 ? ', the version this build was tested on.' : '. This build was tested on ' + (m.tested || []).join(', ') + ' only: read the other checks with that in mind, and report what differs.'));
+    // A package made for where a virus scanner stands at the door comes without the detections (pipeline, package.py: split). Its manifest says where they are.
+    if (m.detections_download) row('Detections', 'you', 'This package comes without the detections, their lookups and the packs: virus scanners take the text of a detection for the attack it describes. They are a download of their own: ' + m.detections_download + ' . Unpack it over the app, restart Splunk, then press "Set everything up and check it" again.');
     row('Detection catalogue', seen.detections === m.detections ? 'ok' : 'differs', seen.detections + ' detections' + (seen.detections === m.detections ? '.' : ', the build has ' + m.detections + '. The lookup aeth_detections was not installed whole.'));
     row('Scheduled searches', seen.packSearches === m.pack_searches && !seen.packDisabled ? 'ok' : 'differs', seen.packSearches + ' of ' + m.pack_searches + ' are there' + (seen.packDisabled ? ', ' + seen.packDisabled + ' switched off (held for a client split, or switched off by hand)' : '') + '.');
     var bad = seen.parseBad || [];
