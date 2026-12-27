@@ -1,0 +1,3 @@
+c2884112a8ac93eded45d2d643269ff9233a04f343d0c98410cdb4860e08b3f4  aeternae-soc-community-0.11.0.tgz
+ed128793cf94abaf3538a372762533b040dfb98fc134b07c5f935f6d23e70dbd  aeternae-soc-community-0.11.0-without-tests.tar.gz
+6137fec1b379b392aa0d5d3e6466994b734bb948f74fb9728ba9b90d0cd5d04b  aeternae-soc-community-0.11.0-tests.tar.gz
