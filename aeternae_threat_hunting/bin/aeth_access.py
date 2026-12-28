@@ -40,6 +40,7 @@ import os
 import re
 import struct
 import time
+from http.client import HTTPException
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
@@ -111,6 +112,7 @@ def scope(user_roles, soc_roles, clients):
 
 
 NOBODY = {"known": False, "all": False, "ids": set()}
+UNREAD = "Splunk's KV store cannot be read right now: it is still starting, or it does not answer. Wait a minute and try again."
 
 
 def may_work(sc, record):
@@ -155,11 +157,43 @@ def _missing(exc):
     return isinstance(exc, KeyError) or getattr(exc, "status", None) == 404
 
 
+def not_readable(exc):
+    """Whether this failure says "not right now" (HTTP 5xx, no answer, an answer that is not what it should be), as against
+    "not there" (404) and "refused" (401, 403). Nothing may be concluded from such a read."""
+    status = getattr(exc, "status", None) or getattr(exc, "code", None)
+    if isinstance(status, int):
+        return status >= 500
+    return isinstance(exc, (OSError, HTTPException, ValueError))
+
+
+def _nobody(unread):
+    """NOBODY, and when that is only because the store could not be read, "unread": the sentence that says so."""
+    return dict(NOBODY, unread=UNREAD) if unread else dict(NOBODY)
+
+
+def is_record(got, key=None):
+    """Whether an answer of the KV store is a record: every record of the store comes with its _key (the one that was asked for, when
+    key says which). A list, nothing, a text are not records; neither are {}, an answer made for another question ({"entry": []})
+    and Splunk's own error message ({"messages": [...]}). A record may have a field named messages beside its _key."""
+    k = got.get("_key") if isinstance(got, dict) else None
+    return isinstance(k, str) and k != "" and (key is None or k == key)
+
+
+def _record(got, key=None):
+    """A record that was read, or ValueError: an answer that is no record ([], null, {}, Splunk's error message) does not say that
+    nothing was ever saved. That is said by the store itself, with a 404."""
+    if not is_record(got, key):
+        raise ValueError("unexpected answer from the KV store")
+    return got
+
+
 def _kv_all(data, page=1000):
     out, seen = [], set()
     while True:
         got = data.query(sort="_key:1", limit=page, skip=len(out))
-        fresh = [d for d in got if isinstance(d, dict) and d.get("_key") not in seen]
+        if not isinstance(got, list) or not all(isinstance(d, dict) and d.get("_key") for d in got):     # not a list of records: not "no clients", which would be everybody's
+            raise ValueError("unexpected answer from the KV store")
+        fresh = [d for d in got if d["_key"] not in seen]
         seen.update(d.get("_key") for d in fresh)
         out += fresh
         if len(got) < page or not fresh:
@@ -167,11 +201,13 @@ def _kv_all(data, page=1000):
 
 
 def caller_scope(service, who=None):
-    """scope() of the caller, read from Splunk. Anything that cannot be read gives NOBODY: never everything."""
+    """scope() of the caller, read from Splunk. Anything that cannot be read gives NOBODY: never everything. When the store
+    does not answer right now (it is starting), NOBODY also carries "unread", the sentence to show instead of "not yours"."""
+    unread = False
     try:
         if who is None:
             # The gate, when it is there, has the last word: it reads the roles a role inherits, which a session cannot see of itself.
-            w = gate_whoami(service)
+            w, unread = _ask_gate(service)
             if w is not None and w.get("known") is True:
                 return {"known": True, "all": bool(w.get("all")), "ids": set(str(i) for i in w["ids"])}
         who = who or caller(service)
@@ -179,28 +215,35 @@ def caller_scope(service, who=None):
             return {"known": True, "all": True, "ids": set()}
         kv = service.kvstore
         try:
-            soc = (kv["aeth_settings"].data.query_by_id("access") or {}).get("soc_roles") or ""
+            soc = _record(kv["aeth_settings"].data.query_by_id("access"), "access").get("soc_roles") or ""
         except Exception as exc:
             if not _missing(exc):
-                return dict(NOBODY)              # the setting is there but could not be read: nobody, not "admin and power"
+                return _nobody(unread or not_readable(exc))      # the setting is there but could not be read: nobody, not "admin and power"
             soc = ""                             # no access record yet: admin and power
         first = scope(who["roles"], soc, [{"_key": "x", "roles": ""}])
         if first["all"] or not who["roles"]:
             return first
         return scope(who["roles"], soc, _kv_all(kv["aeth_clients"].data))
-    except Exception:
-        return dict(NOBODY)
+    except Exception as exc:
+        return _nobody(unread or not_readable(exc))
 
 
 # ---------------------------------------------------------------- the gate, from a command
 
-def gate_whoami(service):
-    """What the gate says about the caller, or None when there is no gate (before the first restart) or it did not answer."""
+def _ask_gate(service):
+    """(what the gate says about the caller or None, whether that could not be found out). Only HTTP 404 means that there is no gate;
+    a refusal, a failure and an answer that is not the gate's ({}, [], null) say nothing about the caller."""
     try:
         w = json.loads(service.get(GATE, op="whoami", output_mode="json").body.read().decode("utf-8"))
-        return w if isinstance(w, dict) and w.get("gate") == 1 and isinstance(w.get("ids"), list) else None
-    except Exception:
-        return None
+    except Exception as exc:
+        return None, getattr(exc, "status", None) != 404
+    good = isinstance(w, dict) and w.get("gate") == 1 and isinstance(w.get("ids"), list)
+    return (w if good else None), not good
+
+
+def gate_whoami(service):
+    """What the gate says about the caller, or None when there is no gate (before the first restart) or it did not answer."""
+    return _ask_gate(service)[0]
 
 
 class _GateData(object):
@@ -272,10 +315,12 @@ def external_may(service, what, sc=None):
     if not works_something(sc):
         return False
     try:
-        w = gate_whoami(service)
+        w, unread = _ask_gate(service)
         if w is not None:
             return what in (w.get("may") or [])
-        access = kv(service, {})["aeth_settings"].data.query_by_id("access") or {}
+        if unread:                               # what the caller's groups allow could not be found out: the site's default may be more than that
+            return False
+        access = _record(kv(service, {})["aeth_settings"].data.query_by_id("access"), "access")
     except Exception as exc:
         if not _missing(exc):
             return False
@@ -365,18 +410,32 @@ def load_sealed(path=None, secret=None):
 
 
 def save_sealed(keys, path=None, secret=None):
-    """Writes the sealed file (whole, then swapped in). False when it could not be written; never raises."""
-    path = path or sealed_path()
+    """Writes the sealed file (whole, then swapped in). False when it could not be written; never raises. On Windows a file cannot
+    be swapped in while another process has the old one open to read it: that is tried again for a second and a half. Whatever
+    happens, the temporary file does not stay."""
+    path, tmp = path or sealed_path(), ""
     try:
         text = seal({"keys": keys, "at": int(time.time())}, _server_secret() if secret is None else secret)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = "%s.%d.%s.tmp" % (path, os.getpid(), base64.b16encode(os.urandom(4)).decode("ascii"))
         with open(tmp, "w", encoding="ascii") as fh:
             fh.write(text)
-        os.replace(tmp, path)
-        return True
+        for left in (3, 2, 1, 0):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:
+                if os.name != "nt" or not left:
+                    raise
+                time.sleep(0.5)
     except Exception:
         return False
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)                    # gone already when it was swapped in
+            except OSError:
+                pass
 
 
 def _take(lock):
@@ -453,7 +512,7 @@ def secrets(service, realm, path=None, secret=None, who=None, sc=None):
             return pick(store)
     sc = sc or (caller_scope(service, who) if who else dict(NOBODY))
     if not works_something(sc):
-        raise AccessError("you are not assigned to a client: ask your Splunk admin (Setup > Access)")
+        raise AccessError(sc.get("unread") or "you are not assigned to a client: ask your Splunk admin (Setup > Access)")
     return pick(load_sealed(path, secret))
 
 

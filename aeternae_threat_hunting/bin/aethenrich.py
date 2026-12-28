@@ -32,6 +32,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aeth_access  # noqa: E402
+from aeth_data import listed, missing, read_again, unreadable  # noqa: E402
 from splunklib.searchcommands import Configuration, Option, StreamingCommand, dispatch, validators  # noqa: E402
 
 try:
@@ -136,7 +137,7 @@ class AethEnrich(StreamingCommand):
     def prepare(self):
         if getattr(self, "_aeth_prepared", False):
             return
-        self.keys = {}
+        self.keys, no_keys = {}, False
         try:
             self.keys = dict(aeth_access.secrets(self.service, REALM))        # the admin's keys; an assigned analyst uses them without seeing them
         except Exception as exc:
@@ -145,15 +146,35 @@ class AethEnrich(StreamingCommand):
             if isinstance(code, int):
                 detail += " HTTP %d" % code
             self.logger.warning("aethenrich: cannot read credentials: %s", detail)
+            no_keys = True
         self.wanted = list(dict.fromkeys(p.strip() for p in self.providers.split(",") if p.strip() in PROVIDERS))
+        self.cache, self.store_down = None, ""           # store_down: why the cache cannot be read; then nothing is looked up: a paid answer would be bought again
         try:
-            self.cache = self.service.kvstore["aeth_enrich_cache"].data
-        except Exception:
-            self.cache = None
+            self.cache = read_again(lambda: self.service.kvstore["aeth_enrich_cache"].data)
+            if no_keys:                          # an analyst's keys hang on the store too: once it answers, they are asked for again
+                read_again(lambda: listed(self.cache.query(limit=1)))
+                self.keys = dict(aeth_access.secrets(self.service, REALM))
+        except aeth_access.AccessError:
+            pass
+        except Exception as exc:
+            self.store_down = self.no_cache(exc)
         self.memo, self.looked_up = {}, 0
         self.counted = set()
         self.rate_limited = set()
         self._aeth_prepared = True
+
+    @staticmethod
+    def no_cache(exc):
+        """Why nothing is looked up after this failed read of the cache; "" when there is no cache at all (404), which stops nothing."""
+        if missing(exc):
+            return ""
+        if unreadable(exc):
+            return "Splunk's store cannot be read right now (wait a minute after a start)"
+        return "Splunk refused the read of the earlier answers (HTTP %s): ask an admin to check the permissions of the collection aeth_enrich_cache" % getattr(exc, "status", "4xx")
+
+    def records(self, ck):
+        """What the cache holds under this key: [] or its one record. Any other answer raises."""
+        return [aeth_access._record(d, ck) for d in listed(self.cache.query(query=json.dumps({"_key": ck})))]
 
     def lookup(self, value):
         kind = kind_of(value)
@@ -192,11 +213,18 @@ class AethEnrich(StreamingCommand):
             if not key and name not in KEYLESS_OK:
                 continue
             ck = "%s|%s" % (name, indicator)
-            cached = None
-            if self.cache is not None:
+            cached, hit = None, None
+            if self.cache is not None and not self.store_down:
                 try:
-                    hit = self.cache.query(query=json.dumps({"_key": ck}))
-                    if hit and now - int(hit[0].get("ts", 0)) < TTL:
+                    hit = read_again(lambda: self.records(ck))
+                except Exception as exc:
+                    self.store_down = self.no_cache(exc)
+            if self.store_down:
+                errors.append("%s: not looked up, %s" % (name, self.store_down))
+                continue
+            if hit:
+                try:
+                    if now - int(hit[0].get("ts", 0)) < TTL:
                         cached = json.loads(hit[0].get("result", "{}"))
                         if not isinstance(cached, dict):
                             cached = None

@@ -96,8 +96,11 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
   } catch (e) { /* browser notifications are optional */ }
   var bar = el('div', { 'class': 'ae-brand' }, [mark, name, site, pulse, chipBox]);
   // The client or site name from Setup sits beside the Aeternae mark; it never replaces it.
-  fetch(KV.replace('aeth_alerts', 'aeth_settings') + '/deployment?output_mode=json', { credentials: 'include' }).then(function (r) { return r.ok ? r.json() : {}; })
-    .then(function (c) { if (c && c.client) site.textContent = String(c.client).slice(0, 40); }).catch(function () { /* optional label */ });
+  fetch(KV.replace('aeth_alerts', 'aeth_settings') + '/deployment?output_mode=json', { credentials: 'include' }).then(function (r) {
+    if (r.status === 404 || r.status === 401 || r.status === 403) return null;          /* none saved, or not for this user: no label */
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json().then(function (c) { if (!c || c._key !== 'deployment') throw new Error('no record'); return c; });
+  }).then(function (c) { if (c && c.client) site.textContent = String(c.client).slice(0, 40); }).catch(function () { site.textContent = 'Site name could not be read'; });
   body.insertBefore(el('div', { 'class': 'ae-drip' }), body.firstChild);
   body.insertBefore(bar, body.firstChild);
   /* Whose app this is and what may be done with it, at the foot of every page: the legal notice that section 5 d of the GPL asks for. */
@@ -125,19 +128,27 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
   function askGate() {
     if (typeof window === 'undefined' || typeof fetch !== 'function' || !window.location) return Promise.resolve(null);
     if (!window.__aethGate) {
-      window.__aethGate = fetch('/' + (window.location.pathname.split('/')[1] || 'en-US') + '/splunkd/__raw/services/aeth/gate?op=whoami&output_mode=json', { credentials: 'include' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (w) { return w && w.gate === 1 && w.known === true && Array.isArray(w.ids) ? w : null; }, function () { return null; });
+      var mine = window.__aethGate = fetch('/' + (window.location.pathname.split('/')[1] || 'en-US') + '/splunkd/__raw/services/aeth/gate?op=whoami&output_mode=json', { credentials: 'include' })
+        .then(function (r) { if (r.status >= 500) throw new Error('HTTP ' + r.status); return r.ok ? r.json() : null; })
+        .then(function (w) { return w && w.gate === 1 && w.known === true && Array.isArray(w.ids) ? w : null; },
+          function () { if (window.__aethGate === mine) window.__aethGate = null; return { late: true }; });       /* no answer is not "no gate": it is not kept, the next look asks again */
     }
     return window.__aethGate.then(useGate);
   }
   function scope() {
     var root = KV.split('/servicesNS/')[0], data = KV.replace('aeth_alerts', '');
-    function j(u) { return fetch(u + (u.indexOf('?') < 0 ? '?' : '&') + 'output_mode=json', { credentials: 'include' }).then(function (r) { if (!r.ok && !(r.status === 404 && u === data + 'aeth_settings/access')) throw new Error('HTTP ' + r.status); return r.ok ? r.json() : null; }); }
+    function j(u, good) { return fetch(u + (u.indexOf('?') < 0 ? '?' : '&') + 'output_mode=json', { credentials: 'include' }).then(function (r) { if (!r.ok && !(r.status === 404 && u === data + 'aeth_settings/access')) throw new Error('HTTP ' + r.status); return !r.ok ? null : good ? r.json().then(good) : r.json(); }); }
+    /* Only 404 says that no access settings were saved (admin and power then). An answer that is not that record ([], null, {}, Splunk's error envelope: the record comes with its _key) says nothing: not known. */
+    function record(b) { if (!b || typeof b !== 'object' || Array.isArray(b) || b._key !== 'access') throw new Error('Could not check who works every client.'); return b; }
     function names(v) { return (Array.isArray(v) ? v.join(',') : String(v || '')).toLowerCase().split(/[\s,;]+/).filter(Boolean); }
-    return askGate().then(function (w) { return w ? { all: !!w.all, ids: w.ids.map(String) } : legacy(); });
+    return askGate().then(function (w) {
+      return w && !w.late ? { all: !!w.all, ids: w.ids.map(String) } : legacy().then(function (s) {
+        if (w && !s.all && !s.ids.length) throw new Error('The gate did not answer.');       /* only the gate knows inherited roles: unknown, not nothing */
+        return s;
+      });
+    });
     function legacy() {
-        return Promise.all([j(root + '/services/authentication/current-context'), j(data + 'aeth_settings/access')]).then(function (res) {
+        return Promise.all([j(root + '/services/authentication/current-context'), j(data + 'aeth_settings/access', record)]).then(function (res) {
       var roles = names(((((res[0] || {}).entry || [])[0] || {}).content || {}).roles), soc = names(res[1] && res[1].soc_roles);
       if (!soc.length) soc = ['admin', 'power'];
       if (!roles.length) throw new Error('Could not check your roles.');
@@ -359,7 +370,29 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
     });
   }
   // Session storage: the last 40 messages per analyst live in KV aeth_chat, so the chat follows you from page to page and device to device.
-  var me = (window.$C && window.$C.USERNAME) || '', chatUrl = raw + '/storage/collections/data/aeth_chat', saved = [], restored = false;
+  var me = (window.$C && window.$C.USERNAME) || '', chatUrl = raw + '/storage/collections/data/aeth_chat', saved = [];
+  /* chatRead: 'no' (not read, or the read failed), 'asking', 'yes' (read, or there is none), 'broken' (there, but it cannot be made out: it is left as it is, and
+     what is said stays on this page only, until "New chat" replaces it). The stored conversation is written only once it was read:
+     until then new messages wait here, and restore() puts them behind the stored ones and saves both. */
+  var chatRead = 'no', chatLooks = 0, chatTimer = null, chatNote = null, AGAIN = [5, 10, 15, 20, 30, 60];
+  function answered(r) {              /* 200 with the record (it comes with its _key); 404: there is none; anything else says nothing about it */
+    if (r.ok) return r.json().then(function (d) { if (!d || typeof d !== 'object' || Array.isArray(d) || typeof d._key !== 'string' || !d._key) throw new Error('Splunk did not answer with a record.'); return d; });
+    if (r.status === 404) return {};
+    var e = new Error('HTTP ' + r.status); e.refused = r.status === 401 || r.status === 403; throw e;
+  }
+  /* One stored message as appendMessage() writes it: me, ai or sys with its text; work with the searches of an answer (x), as showWork() reads them.
+     What is anything else was not written by this box, or it was damaged since. */
+  function plain(v) { return v === undefined || v === null || typeof v !== 'object'; }
+  function goodWork(x) {
+    var w = null, list = null; try { w = JSON.parse(x); list = JSON.parse(w.searches); } catch (e) { return false; }
+    return typeof w.searches === 'string' && plain(w.soul_name) && Array.isArray(list) && list.every(function (t) {
+      return !!t && typeof t === 'object' && typeof t.tool === 'string' && (t.tool !== 'splunk_search' || typeof t.spl === 'string') && [t.query, t.earliest, t.latest, t.rows].every(plain);
+    });
+  }
+  function goodMessage(m) {
+    return !!m && typeof m === 'object' && ['me', 'ai', 'sys', 'work'].indexOf(m.k) >= 0 && typeof m.t === 'string' && (m.x === undefined || typeof m.x === 'string') &&
+      (m.at === undefined || typeof m.at === 'number') && (m.k !== 'work' || goodWork(m.x));
+  }
   function appendMessage(kind, text, extra) {
     text = String(text);
     saved.push({ k: kind, t: text.length > 6000 ? text.slice(0, 6000) + '\n[Longer than what is kept: the rest is not here.]' : text, x: extra || '', at: Math.floor(Date.now() / 1000) }); saved = saved.slice(-40);
@@ -370,6 +403,7 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
   }
   function saveHistory() {
     if (!me) return;
+    if (chatRead !== 'yes') { restore(); return; }        /* restore() does nothing for one that is 'broken' */
     var doc = { user: me, updated: Math.floor(Date.now() / 1000), messages: JSON.stringify(saved) };
     saveHistory.latest = doc;
     saveHistory.pending = (saveHistory.pending || Promise.resolve()).then(function () {
@@ -381,14 +415,25 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
     }).catch(function () { /* history is a convenience */ });
   }
   function restore() {
-    if (restored || !me) return; restored = true;
+    if (chatRead !== 'no' || !me) return; chatRead = 'asking';
     var turn = conversation;
-    call('GET', chatUrl + '/' + encodeURIComponent(me)).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    call('GET', chatUrl + '/' + encodeURIComponent(me)).then(answered).then(function (d) {
       if (turn !== conversation) return;
-      var list = []; try { list = JSON.parse((d && d.messages) || '[]'); } catch (e) { list = []; }
-      if (!list.length) return;
-      saved = list;
-      list.forEach(function (m) { if (m.k === 'work') { try { showWork(JSON.parse(m.x)); } catch (e) { /* skip */ } } else say(m.k === 'me' || m.k === 'ai' ? m.k : 'sys', m.t); });
+      if (chatTimer) { window.clearTimeout(chatTimer); chatTimer = null; }
+      if (chatNote && chatNote.parentNode) chatNote.parentNode.removeChild(chatNote);
+      /* no such field: there is no conversation. A field that is there holds a list of messages as text; anything else, an empty text too, is a damaged one */
+      var list = null; try { list = !('messages' in d) ? [] : typeof d.messages === 'string' ? JSON.parse(d.messages) : null; } catch (e) { list = null; }
+      if (!Array.isArray(list) || !list.every(goodMessage)) {
+        chatRead = 'broken'; say('sys', 'Your earlier conversation is stored, but it is damaged and cannot be shown. It is left as it is: new messages stay on this page only and are not kept. "New chat" deletes the damaged one, and messages are kept again.');
+        return;
+      }
+      chatRead = 'yes';
+      var since = saved;                  /* said before the stored conversation could be read: it goes behind it */
+      if (!list.length) { if (since.length) saveHistory(); return; }
+      var newer = history.splice(0), after = since.length ? Array.prototype.slice.call(log.childNodes, 1) : [];
+      saved = list.concat(since).slice(-40);
+      if (since.length) saveHistory();
+      list.forEach(function (m) { if (m.k === 'work') showWork(JSON.parse(m.x)); else say(m.k, m.t); });
       var qs = [], as = [], pending = null;
       list.forEach(function (m) {
         if (m.k === 'me') pending = m;
@@ -398,7 +443,17 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
       });
       for (var i = Math.max(0, qs.length - 3); i < qs.length && i < as.length; i++) history.push({ q: qs[i].t, a: as[i].t });
       say('sys', 'Earlier conversation restored. "New chat" clears it.');
-    }).catch(function () { /* no history */ });
+      newer.forEach(function (h) { history.push(h); }); after.forEach(function (n) { log.appendChild(n); });
+    }).catch(function (e) {
+      if (turn !== conversation || chatRead === 'yes') return;
+      chatRead = 'no';
+      if (e.refused && chatTimer) { window.clearTimeout(chatTimer); chatTimer = null; }
+      if (chatNote && !chatTimer && (e.refused || chatLooks >= AGAIN.length)) chatNote.textContent = 'Your earlier conversation could not be read. It is looked for again when you send a message, and nothing is written over it until then.';
+      if (e.refused) return;
+      if (!chatNote) chatNote = say('sys', 'Your earlier conversation could not be read yet: Splunk\u2019s store may still be starting. It is looked for again, and nothing is written over it until then.');
+      /* a message that is sent looks too, but leaves the waiting look alone: a try is used up only when its time came */
+      if (!chatTimer && chatLooks < AGAIN.length) chatTimer = window.setTimeout(function () { chatTimer = null; chatLooks++; restore(); }, 1000 * AGAIN[chatLooks]);
+    });
   }
   // Help: what the assistant can do, with examples that drop into the box when clicked. Also shown for "help", "/help" or "?".
   var HELP = [
@@ -431,8 +486,11 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
   helpBtn.addEventListener('click', showHelp);
   fresh.addEventListener('click', function () {
     conversation++; busy(false);
+    var turn = conversation; chatRead = 'yes'; if (chatTimer) { window.clearTimeout(chatTimer); chatTimer = null; }
     saved = []; history.length = 0; log.textContent = ''; say('sys', 'New chat.');
-    if (me) call('POST', chatUrl + '/' + encodeURIComponent(me), JSON.stringify({ user: me, updated: Math.floor(Date.now() / 1000), messages: '[]' })).catch(function () { /* nothing stored */ });
+    if (me) call('POST', chatUrl + '/' + encodeURIComponent(me), JSON.stringify({ user: me, updated: Math.floor(Date.now() / 1000), messages: '[]' })).then(function (r) {
+      if (r.status >= 500 && turn === conversation) say('err', 'The stored conversation could not be cleared: Splunk\u2019s store may still be starting. Press "New chat" again in a minute.');
+    }).catch(function () { /* nothing stored */ });
   });
   document.body.appendChild(open); document.body.appendChild(panel);
 
@@ -442,14 +500,18 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
   function selected() { return /^AETH-[0-9A-Z-]{6,30}$/.test(window.AETH_SELECTED || '') ? window.AETH_SELECTED : ''; }
   function paint() {
     var on = cfg.burnout === 'on';
-    title.textContent = 'AI assist' + (cfg.provider ? ' \u00b7 ' + cfg.provider + (cfg['model_' + cfg.provider] ? ' / ' + cfg['model_' + cfg.provider] : '') : ' \u00b7 not set up');
-    burn.textContent = 'Burnout: ' + (on ? 'ON (' + (cfg.burnout_mode === 'act' ? 'acts' : 'recommends') + ')' : 'off');
+    title.textContent = 'AI assist' + (cfg.provider ? ' \u00b7 ' + cfg.provider + (cfg['model_' + cfg.provider] ? ' / ' + cfg['model_' + cfg.provider] : '') : cfgUnread ? ' \u00b7 settings could not be read' + (cfgUnread === 'late' ? ' yet' : '') : ' \u00b7 not set up');
+    burn.textContent = 'Burnout: ' + (on ? 'ON (' + (cfg.burnout_mode === 'act' ? 'acts' : 'recommends') + ')' : cfgUnread && !cfg.provider ? 'not known' : 'off');
     burn.className = 'ae-ai-burn' + (on ? ' on' : ''); open.className = 'ae-ai-open' + (on ? ' on' : '');
     var s = selected(); withLabel.style.display = s ? '' : 'none'; triage.style.display = s ? '' : 'none';
   }
+  var cfgUnread = '', cfgLooks = 0, cfgTimer = null;        /* 'late' or 'refused': the settings could not be read, which is not "not set up" */
   function loadCfg() {
-    return call('GET', raw + '/storage/collections/data/aeth_settings/ai').then(function (r) { return r.ok ? r.json() : {}; })
-      .then(function (c) { cfg = c || {}; paint(); }).catch(function () { paint(); });
+    return call('GET', raw + '/storage/collections/data/aeth_settings/ai').then(answered)
+      .then(function (c) { cfg = c; cfgUnread = ''; cfgLooks = 0; paint(); }).catch(function (e) {
+        cfgUnread = e.refused ? 'refused' : 'late'; paint();
+        if (!e.refused && !cfgTimer && cfgLooks < AGAIN.length) cfgTimer = window.setTimeout(function () { cfgTimer = null; loadCfg(); }, 1000 * AGAIN[cfgLooks++]);
+      });
   }
   function busy(b) { ask.disabled = b; triage.disabled = b; ask.textContent = b ? 'Thinking…' : 'Ask'; }
   ask.addEventListener('click', function () {
@@ -464,7 +526,7 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
     say('me', q); text.value = ''; busy(true);
     search('| aethai action=ask prompt="' + quote((past ? past + '\n\nNow: ' : '') + q) + '"' + (s ? ' alert_id="' + s + '"' : '') + (/^[a-z_]{1,40}$/.test(soul.value) ? ' soul="' + soul.value + '"' : '') + (cfg.burnout === 'on' && cfg.burnout_mode === 'act' && /^(?:please\s+)?take\s+(?:(?:it|this|them|everything)\s+)?over\b/i.test(q) ? ' takeover="1"' : ''))
       .then(function (rows) { if (turn !== conversation) return; var r = rows[0] || {}; if (r.ok !== '1') throw new Error(r.error || 'No answer. Check Engine health.'); history.push({ q: q, a: r.answer || '' }); say('ai', r.answer || '(empty answer)'); showWork(r); showActions(r);
-        appendMessage('me', q); appendMessage('ai', r.answer || ''); if (r.searches && r.searches !== '[]') appendMessage('work', '', JSON.stringify({ searches: r.searches, soul_name: r.soul_name })); saveHistory(); })
+        appendMessage('me', q); appendMessage('ai', r.answer || ''); var work = JSON.stringify({ searches: r.searches, soul_name: r.soul_name }); if (r.searches && r.searches !== '[]' && goodWork(work)) appendMessage('work', '', work); saveHistory(); })
       .catch(function (e) { if (turn === conversation) say('err', e.message); }).then(function () { if (turn === conversation) busy(false); });
   });
   text.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ask.click(); } });
@@ -482,11 +544,16 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
       .catch(function (e) { if (turn === conversation) say('err', e.message); }).then(function () { if (turn === conversation) busy(false); });
   });
   burn.addEventListener('click', function () {
+    if (cfgUnread) {                    /* the switch saves the settings whole: never from what was not read */
+      say('err', cfgUnread === 'late' ? 'The AI settings could not be read yet: Splunk\u2019s store may still be starting. Nothing was changed; try again in a minute.' : 'Your role may not read the AI settings. Ask an admin.');
+      if (cfgUnread === 'late') loadCfg();
+      return;
+    }
     if (!cfg.provider) { say('err', 'Set up a provider on the Setup page first.'); return; }
     var next = {}; Object.keys(cfg).forEach(function (k) { if (k.charAt(0) !== '_') next[k] = cfg[k]; });
     next.burnout = cfg.burnout === 'on' ? 'off' : 'on';
     call('POST', raw + '/storage/collections/data/aeth_settings/ai', JSON.stringify(next)).then(function (r) {
-      if (!r.ok) throw new Error('You need the admin role to switch burnout mode.');
+      if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? 'You need the admin role to switch burnout mode.' : r.status === 503 ? 'Burnout mode was not switched: Splunk\u2019s store is still starting. Wait a minute, then try again.' : 'Burnout mode was not switched (HTTP ' + r.status + ').');
       cfg = next; paint();
       say('sys', next.burnout === 'on' ? 'Burnout mode is ON. Every 10 minutes the model triages up to ' + (cfg.max_per_run || 10) + ' untouched alerts and ' +
         (cfg.burnout_mode === 'act' ? 'may close low/medium ones it is sure are harmless; anything real or high goes to a ticket.' : 'writes its verdict as a note (it closes nothing).') : 'Burnout mode is off.');

@@ -32,7 +32,7 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlencode, urlparse
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 APP = "aeternae_threat_hunting"
 HOSTS = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\.(okta|oktapreview|okta-emea|okta-gov)\.com$")
@@ -139,7 +139,7 @@ class Splunk(object):
         ctx = ssl.create_default_context()          # splunkd's own port on this machine has a self-signed certificate
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        self.opener = build_opener(_NoRedirect(), HTTPSHandler(context=ctx))
+        self.opener = build_opener(ProxyHandler({}), _NoRedirect(), HTTPSHandler(context=ctx))       # this machine: never through a proxy
 
     def call(self, method, path, body=None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -154,13 +154,20 @@ class Splunk(object):
             return 0, type(exc).__name__
 
     def setting(self, key):
+        """The record; {} when there is none; None when it could not be read. What cannot be read is never taken for empty: a state read as
+        empty would make the collector start a day back and index that day again."""
         code, body = self.call("GET", "storage/collections/data/aeth_settings/" + quote(key, safe=""))
-        if code not in (200, 404):
-            say("could not read the setting %s from Splunk (HTTP %s %s)" % (key, code, body[:40] if code == 0 else ""))
-        try:
-            return json.loads(body) if code == 200 else {}
-        except ValueError:
+        if code == 404:
             return {}
+        if code != 200:
+            if code != 503:                              # 503: the KV store is still starting (the first minute after a start); no line for that
+                say("could not read the setting %s from Splunk (HTTP %s %s)" % (key, code, body[:40] if code == 0 else ""))
+            return None
+        try:
+            doc = json.loads(body)
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) and doc.get("_key") == key else None         # a record comes with its key; Splunk's own error message or {} is not "nothing saved"
 
     def save(self, key, doc):
         doc = dict(doc, _key=key)
@@ -171,19 +178,38 @@ class Splunk(object):
             say("could not save %s in Splunk (HTTP %s)" % (key, code))
 
     def token(self):
+        """The saved token; "" when there is none; None when Splunk did not say."""
         code, body = self.call("GET", "storage/passwords/" + quote("%s:okta_token:" % APP, safe="") + "?output_mode=json")
         if code not in (200, 404):
             say("could not read the Okta token from Splunk's password store (HTTP %s)" % code)
-        try:
-            return ((json.loads(body).get("entry") or [{}])[0].get("content") or {}).get("clear_password") or "" if code == 200 else ""
-        except ValueError:
+            return None
+        if code == 404:
             return ""
+        try:
+            token = json.loads(body)["entry"][0]["content"]["clear_password"]
+        except ValueError:                               # an answer, but not Splunk's: that does not say that no token is saved
+            say("could not read the Okta token from Splunk's password store (the answer is not JSON)")
+            return None
+        except (LookupError, TypeError):
+            token = None
+        if not isinstance(token, str) or not token:      # only 404 says that none is saved
+            say("could not read the Okta token from Splunk's password store (there is no token in the answer)")
+            return None
+        return token
 
 
 def say(text):
     """One line for splunkd.log (Splunk logs a script's stderr). Only for what stops the collector: never a secret."""
     sys.stderr.write("aeth_okta: %s\n" % text)
     sys.stderr.flush()
+
+
+def write(lines):
+    """The events for Splunk, as UTF-8 whatever encoding this platform gives stdout. Half a character pair is written as its JSON escape."""
+    data = "".join(ln + "\n" for ln in lines).encode("utf-8", "backslashreplace")
+    sys.stdout.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
 
 
 def read_session_key(line):
@@ -201,22 +227,24 @@ def main():
         return
     sp = Splunk(session_key)
     cfg = sp.setting("okta")
-    if not cfg.get("url") or str(cfg.get("on", "1")) != "1":
-        return                                           # not set up, or switched off: say nothing, do nothing
+    if not cfg or not cfg.get("url") or str(cfg.get("on", "1")) != "1":
+        return                                           # not set up, switched off, or not readable right now: say nothing, do nothing
     status = {"status": "ok", "events": 0, "message": ""}
     try:
         base = valid_base(cfg["url"])
         token = sp.token()
+        if token is None:
+            return                                       # not "no token saved": it cannot be read right now; the next run tries again
         if not token:
             status.update(status="no_token", message="No API token saved. Type it in Setup > Your data > Okta System Log.")
         else:
             state = sp.setting("okta_state")
+            if state is None:
+                return                                   # the place it stopped at cannot be read: this run fetches nothing; the next one tries again
             if state.get("base") != base:
                 state = {}                               # another tenant: start over
             lines, new_state, status = collect(base, token, state, okta_get)
-            for ln in lines:
-                sys.stdout.write(ln + "\n")
-            sys.stdout.flush()
+            write(lines)
             sp.save("okta_state", dict(new_state, base=base))
     except ValueError as exc:
         status.update(status="bad_address", message=str(exc))

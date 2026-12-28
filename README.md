@@ -3,9 +3,9 @@
 A security operations center inside your own Splunk, free for everyone, by Aeternae Research. This repository holds two
 things that belong together:
 
-* **the app as it goes to Splunkbase**: [Aeternae SOC](https://github.com/Aeternae-Ai/aeternae-soc) 0.11.0 build 182 without
+* **the app as it goes to Splunkbase**: [Aeternae SOC](https://github.com/Aeternae-Ai/aeternae-soc) 0.11.0 build 183 without
   its detections and without their test events, and
-* **the detections**, as a file that you unpack over the installed app.
+* **the detections**, as the file that the app's Setup fetches from here and installs.
 
 | | |
 |---|---|
@@ -15,40 +15,53 @@ things that belong together:
 
 ## Install
 
-1. **Install the app**: from Splunkbase, or `dist/aeternae-soc-community-0.11.0-build182-without-detections.tar.gz` from here in
+1. **Install the app**: from Splunkbase, or `dist/aeternae-soc-community-0.11.0-build183-without-detections.tar.gz` from here in
    Splunk Web as an admin (the gear next to Apps, **Install app from file**).
-2. **Download the detections**:
-   [`aeternae-soc-community-0.11.0-build182-detections.tar.gz`](https://github.com/Aeternae-Ai/aeternae-soc-without-tests/raw/main/dist/aeternae-soc-community-0.11.0-build182-detections.tar.gz),
-   and compare its checksum (below).
-3. **Unpack them over the installed app**, as the user Splunk runs as.
+2. **Open the app.** It opens on **Setup**. Press **Set everything up and check it**.
+
+That is all. The app fetches its detections from this repository, checks that they are the file this build was made with (size
+and SHA-256, which the app carries in `default/aeth_detections_source.json`), installs them and goes on with the rest of the
+setup. No command line and no restart. **Download and install the detections** under Setup > Detection packs does that step
+alone. You have to be an admin, and Splunk needs write access to the app's own folder. A Splunk that reaches the internet through a
+proxy needs it in the environment it is started with (`HTTPS_PROXY`).
+
+**A Splunk that cannot reach GitHub.** Fetch
+[`aeternae-soc-community-0.11.0-build183-detections.tar.gz`](https://github.com/Aeternae-Ai/aeternae-soc-without-tests/raw/main/dist/aeternae-soc-community-0.11.0-build183-detections.tar.gz)
+on another computer, compare its checksum (below), put it under its own name into
+`$SPLUNK_HOME/etc/apps/aeternae_threat_hunting/local/` on the Splunk server, and press the same button. The app installs that
+file, and only if it is the one this build was made with.
+
+**Without the button.** Unpack the file over the installed app, as the user Splunk runs as, and restart Splunk.
 
    Linux:
 
-       tar -xzf aeternae-soc-community-0.11.0-build182-detections.tar.gz -C "$SPLUNK_HOME/etc/apps"
+       tar -xzf aeternae-soc-community-0.11.0-build183-detections.tar.gz -C "$SPLUNK_HOME/etc/apps"
 
    Windows, in a PowerShell started as administrator (`tar` is part of Windows 10 and later):
 
-       tar -xzf aeternae-soc-community-0.11.0-build182-detections.tar.gz -C "C:\Program Files\Splunk\etc\apps"
+       tar -xzf aeternae-soc-community-0.11.0-build183-detections.tar.gz -C "C:\Program Files\Splunk\etc\apps"
 
    It writes into the folder `aeternae_threat_hunting` and nowhere else: `default/savedsearches.conf`, the catalogue
    `lookups/aeth_detections.csv`, the 60 lookups `lookups/escu_*.csv`, the packs in `appserver/static/packs/`,
    `appserver/static/aeth_manifest.json`, and the licence files, which are there already.
-4. **Restart Splunk.**
-5. **Open the app.** It opens on **Setup**. Press **Set everything up and check it**.
 
-Until step 3 the app has its pages, its queue and its commands and no detection: the catalogue is empty, and the report in
-Setup says that the detections are missing and where they are.
+Until the detections are in place the app has its pages, its queue and its commands and no detection: the catalogue is empty, and
+Setup says that the detections are missing and offers the button.
 
 Good to know:
 
-* Take the detections of the same build as the app. An upgrade of the app brings the empty files again: unpack the detections
-  of the new build after it.
-* This way of installing needs the file system of the Splunk server. It does not work on Splunk Cloud.
+* The app takes the detections of its own build and no others. An upgrade of the app brings the empty files again: press the
+  button again after it (the first run does it by itself).
+* What the app does when it fetches: it asks GitHub's own hosts over HTTPS for the one file named above, and for nothing else.
+  Nothing about your Splunk is sent. Every name in the file is checked before anything is written, and when a write fails the
+  files already replaced are put back. An install leaves an event in the app's audit trail.
+* Installing the detections needs the file system of the Splunk server. It does not work on Splunk Cloud.
 * Your virus scanner may object to the detections file. What is in it is text for Splunk to search with; nothing in it is a
   program.
-* Developed on one Splunk Enterprise 9.0.0 on Windows, where build 180 was tested. Build 182 has been checked without a Splunk
-  only and has not been installed on one yet, with or without its detections: tell us what you see. Every other step, and what
-  to do when one goes wrong: the
+* Where it ran: build 183 was installed this way on a Splunk Enterprise 10.9.0.3 on Linux (a test copy without data): first run,
+  all four packs, all 15 pages. The app was developed on one Splunk Enterprise 9.0.0 on Windows, where build 180 was tested;
+  builds 181 to 183 have not been run on 9.0.0, and never on Windows by us. Tell us what you see. Every other step, and what to
+  do when one goes wrong: the
   [installation and setup manual](https://github.com/Aeternae-Ai/aeternae-soc/blob/main/docs/install/README.md).
 
 ## Why the detections are a download of their own
@@ -57,12 +70,12 @@ A detection is text that says what an attack looks like: thousands of command li
 malware. Virus scanners read the text of a package and take that for the attacks themselves. Splunkbase's upload check turned
 0.11.0 away with "Malware detected in the uploaded package"; ClamAV and several other scanners name the file with the
 detection searches and the detection catalogue. Taking out the test events alone was not enough. So we had to take the
-detections out of the package that goes to Splunkbase. Nothing is lost: with the file above unpacked, the app is the complete
+detections out of the package that goes to Splunkbase. Nothing is lost: with the file above installed, the app is the complete
 one.
 
 ## What the package without detections holds, and what it does not
 
-It is the whole app: all pages, the alert queue, tickets, the AI assistant, the commands, Setup, 205 files. Taken out are:
+It is the whole app: all pages, the alert queue, tickets, the AI assistant, the commands, Setup, 207 files. Taken out are:
 
 | Taken out | What stays in its place |
 |---|---|
@@ -72,9 +85,9 @@ It is the whole app: all pages, the alert queue, tickets, the AI assistant, the 
 | the 4 packs on the shelf (`appserver/static/packs/`) | an empty shelf |
 | the test events (`lookups/aeth_tests.csv`) | the lookup with its column names and no rows |
 
-`appserver/static/aeth_manifest.json` counts what the package holds (no detections) and says where they are, so Setup's
+`appserver/static/aeth_manifest.json` counts what the package holds (no detections) and says where they are, so Setup can fetch them and its
 first-run report does not call the install damaged. Everything else is the same bytes as in the complete package. With the
-detections unpacked over it the app is the complete one without the test events, byte for byte; with the test events as
+detections installed the app is the complete one without the test events, byte for byte; with the test events as
 well it is the complete package. The licence, the notices, the names and the logo are in every one of them, and the app's own
 check of them (`| aethbrand`) answers the same.
 
@@ -82,16 +95,15 @@ check of them (`| aethbrand`) answers the same.
 
 | File | SHA-256 |
 |---|---|
-| `aeternae-soc-community-0.11.0-build182-without-detections.tar.gz`, the app for Splunkbase | `53b6590f1b8468119f4e43e2feaf71461e5226e815155c92e3f404ef780e8440` |
-| `aeternae-soc-community-0.11.0-build182-detections.tar.gz`, the detections | `2c2aa36a68a7f92bfde583f283ba13bd704996698e900d10fa9826d049df3382` |
-| `aeternae-soc-community-0.11.0-build182-tests.tar.gz`, the test events (in the other repository) | `ffe97bc6a670de6fb72c97e95fd81c6a5775359e8b327f812c7ca182dfa2bb68` |
-| `aeternae-soc-community-0.11.0-build182-without-tests.tar.gz`, the app with detections, without test events | `41d0b1ad3294ce2cfaf1a582a422df2f5fd6cc52e34d7f624475e10eb58c3923` |
-| `aeternae-soc-community-0.11.0-build182.tgz`, the complete app | `76528ca3cf1c24aa13f190fc05d8411bfaa0c6ce8f7b8a648b6cb32231fc0589` |
+| `aeternae-soc-community-0.11.0-build183-without-detections.tar.gz`, the app for Splunkbase | `9134345ac7ee89433f8e59dbcc75325d4b2019c7bc9749a7887cd8164bee4ef1` |
+| `aeternae-soc-community-0.11.0-build183-detections.tar.gz`, the detections | `7aee986cdf050efc2d08ddefff47e0df846a63a2e71485928ab3b6fb7d284548` |
+| `aeternae-soc-community-0.11.0-build183-tests.tar.gz`, the test events (in the other repository) | `df274f8cef5b8a80876902e6af62ff0975ca54bd4692edf1e247b9e068f220c7` |
+| `aeternae-soc-community-0.11.0-build183-without-tests.tar.gz`, the app with detections, without test events | `fbbbb3795c8c415a6a29d429158821b2fe1ca4ed699ac0ae4f81b0bd18b1678e` |
+| `aeternae-soc-community-0.11.0-build183.tgz`, the complete app | `1e06fba8b163d4c531f88b74d33981a0ef48dd245a53c7ebe8cb54e5ac60112b` |
 
 The same lines are in `dist/SHA256SUMS.txt`: `sha256sum -c SHA256SUMS.txt --ignore-missing` in `dist/` on Linux,
 `Get-FileHash <file>` in PowerShell. The last two files are not kept here and are listed so that the set is whole: the complete
-package comes to the Releases page of the main repository when this build has run on a Splunk, and `split` makes the other
-out of it (below). `FILES.sha256` has the checksum of every file of the app folder as it is in this repository:
+package belongs on the Releases page of the main repository, and the pipeline makes the other out of it (below). `FILES.sha256` has the checksum of every file of the app folder as it is in this repository:
 `sha256sum -c FILES.sha256` at the top of a checkout.
 
 ## In this repository
@@ -113,11 +125,10 @@ Out of the complete package, by the build pipeline of the main repository, and b
 
     git clone https://github.com/Aeternae-Ai/aeternae-soc
     cd aeternae-soc/pipeline
-    python3 -m aeth_pipeline package
-    python3 -m aeth_pipeline split
+    python3 -m aeth_pipeline release
 
-`split` writes four files beside the package (`-without-tests`, `-tests`, `-without-detections`, `-detections`) and prints
-their checksums. The same package gives the same files, byte for byte.
+`release` builds the complete package and writes the five files under these names, with `SHA256SUMS.txt`. The same source
+gives the same files, byte for byte, and the app names the checksum of its detections file: Setup installs no other.
 
 ## Help, faults and fixes
 

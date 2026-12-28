@@ -123,6 +123,16 @@ NEVER_FILTER = frozenset(
     "hh odbcconf cmstp msdt mavinject control explorer winrm winrs mstsc rubeus mimikatz osql sqlcmd sqlps bcp".split())
 OFFICE = frozenset("winword excel powerpnt outlook onenote msaccess mspub acrord32 acrobat chrome msedge firefox iexplore opera brave w3wp httpd nginx tomcat sqlservr".split())
 INTERPRETERS = NEVER_FILTER - {"cmd"}               # what these start is never filtered either: any script can run in them
+# An interpreter under a name with its version behind it (python3.13, python3.9 as Splunk 10 has them, perl5.36, php8.2) is that interpreter.
+VERSIONED = re.compile(r"^(?:python|pythonw|perl|ruby|node|php|java|javaw)\d[\d.]*w?$")
+
+
+def never_filter(name):
+    return name in NEVER_FILTER or bool(VERSIONED.match(name))
+
+
+def interpreter(name):
+    return name in INTERPRETERS or bool(VERSIONED.match(name))
 NO_FILE_FILTER = re.compile(r"(?i)\.(?:exe|dll|sys|scr|com|cpl|ocx|msi|msp|ps1|psm1|psd1|bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|inf|reg|jar|py|pl|sh|aspx?|jspx?|php|docm|xlsm|chm|iso|vhdx?)$"
                             r"|\\(?:startup|tasks|system32|syswow64|drivers|gpo|policies)\\")
 NAMES = {("sysmon", 1): "program starts", ("sysmon", 2): "changed file times", ("sysmon", 3): "network connections", ("sysmon", 5): "programs that ended", ("sysmon", 6): "drivers loaded",
@@ -136,6 +146,10 @@ NAMES = {("sysmon", 1): "program starts", ("sysmon", 2): "changed file times", (
 
 class OptError(Exception):
     """Text that is safe to show."""
+
+
+class NoStore(OptError):
+    """The collection itself is not there yet: nothing was ever stored in it."""
 
 
 # ---------------------------------------------------------------- words and numbers
@@ -351,11 +365,11 @@ def file_filter(ev):
 def filterable(ev, commands):
     """(True, "") when an exact-command filter may be offered for these starts, else (False, why)."""
     prog, parent = stem(ev["image"]), stem(ev["parent"])
-    if prog in NEVER_FILTER:
+    if never_filter(prog):
         return False, "No filter is offered for %s: whoever runs it can make it do anything, so its starts stay in the log." % base(ev["image"])
     if parent in OFFICE:
         return False, "No filter is offered for programs that %s starts: that is how many attacks begin." % base(ev["parent"])
-    if parent in INTERPRETERS:
+    if interpreter(parent):
         return False, "No filter is offered for programs that %s starts: any script can run in it, a harmful one too." % base(ev["parent"])
     if len(commands) != 1:
         return False, "No filter is offered: the command line is different each time."
@@ -860,12 +874,12 @@ def busy_input(m):
             f["what"] += " Windows and Sysmon write them down: %s events, %s a day." % (nice(f["events_day"]), mb(f["mb_day"]))
         known = KNOWN_APPS.get(app)
         if known:
-            use = m["in_use"].get(app) or {}
+            use = m["in_use"].get(app) or {"used": None, "text": "Whether somebody uses it could not be read."}
             f["why"] = known["does"] + " " + (use.get("text") or known["used"])
             f["lose"] = "What this app does. Its pages stay, but they show nothing new until its inputs are switched on again."
             f["keep"] = "The app stays installed, and Undo switches the same inputs on again."
-            if use.get("used"):
-                f["fix_why"] = "It is in use, so nothing is offered here."
+            if use["used"] is not False:
+                f["fix_why"] = "It is in use, so nothing is offered here." if use["used"] else "It may be in use, so nothing is offered here. Run the check again later."
                 f["lose"] = f["keep"] = ""
             else:
                 f["fix"] = {"type": "input_off", "text": "Switch it off", "safe": False, "needs": "nothing",
@@ -899,7 +913,7 @@ def repeat_program(m, before):
     skip, groups, out = taken_by(before), {}, []
     for ev in m["samples"]:
         if ev.get("start") and not ev["extra"] and id(ev) not in skip and not ev.get("app") and ev["image"]:
-            groups.setdefault((event_input(m, ev) is not None, ev["image"].lower(), ev["parent"].lower(), "" if stem(ev["parent"]) in INTERPRETERS else fold(ev["cmd"])), []).append(ev)
+            groups.setdefault((event_input(m, ev) is not None, ev["image"].lower(), ev["parent"].lower(), "" if interpreter(stem(ev["parent"])) else fold(ev["cmd"])), []).append(ev)
     for (here, image, starter, folded), evs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         rate = starts(m, evs)
         share = max(sum(1 for ev in evs if ev["chan"] == c) * m["by_key"][c]["one"] / m["by_key"][c]["events_day"] for c in set(ev["chan"] for ev in evs))
@@ -1165,6 +1179,20 @@ def num(v, default=0.0):
         return default
 
 
+def search_rows(doc):
+    """The rows in the answer to a search. A search that failed answers with HTTP 200 as well and says so in its messages: that is no
+    measurement of nothing, and neither is an answer without a list of results. An error beside real rows (a lookup of another app that is
+    missing, say) does not spoil them."""
+    rows, said = (doc.get("results"), doc.get("messages") or []) if isinstance(doc, dict) else (None, [])
+    bad = [m for m in said if isinstance(m, dict) and str(m.get("type") or "").upper() in ("ERROR", "FATAL")] if isinstance(said, list) else []
+    real = [r for r in rows if isinstance(r, dict) and [v for v in r.values() if v not in ("0", "", None)]] if isinstance(rows, list) else []
+    if bad and (not real or [m for m in bad if str(m["type"]).upper() == "FATAL"]):
+        raise OptError("Splunk could not run the search: %s" % (" ".join(aeth_access.redact(str(bad[0].get("text") or "it gave no reason")).split())[:200]))
+    if not isinstance(rows, list) or not isinstance(said, list) or not all(isinstance(r, dict) for r in rows):
+        raise OptError("Splunk's answer to a search could not be read.")
+    return rows
+
+
 class Splunk(object):
     """What the optimizer asks of Splunk, so the tests can stand in for it."""
 
@@ -1175,12 +1203,16 @@ class Splunk(object):
         return json.loads(self.s.get(path, output_mode="json", **kw).body.read().decode("utf-8"))
 
     def entries(self, path, **kw):
-        return self.get(path, count=0, **kw).get("entry") or []
+        doc = self.get(path, count=0, **kw)
+        got = doc.get("entry") if isinstance(doc, dict) else None
+        if not isinstance(got, list) or not all(isinstance(e, dict) for e in got):       # Splunk's own error message, say: that is no empty list
+            raise OptError("Splunk's answer could not be read.")
+        return got
 
     def search(self, spl, earliest, latest, count=0, max_time=SEARCH_SECONDS):
         body = self.s.post("/servicesNS/nobody/%s/search/jobs" % APP, search=spl if spl.lstrip().startswith("|") else "search " + spl, exec_mode="oneshot", output_mode="json", count=count,
                            max_count=50000, max_time=max_time, earliest_time=earliest, latest_time=latest).body.read()
-        return json.loads(body.decode("utf-8")).get("results") or [] if body.strip() else []
+        return search_rows(json.loads(body.decode("utf-8")) if body.strip() else None)
 
     def server(self):
         """The server's name, the host names its own logs carry, SPLUNK_HOME, SPLUNK_DB and what it runs on."""
@@ -1239,24 +1271,24 @@ class Splunk(object):
             return {}
 
     def app_records(self, app, collection):
-        """Whether a collection of another app holds a record; None when that cannot be seen."""
+        """Whether a collection of another app holds a record; None when that cannot be seen. No such collection (404) holds none."""
         try:
-            return bool(self.get("/servicesNS/nobody/%s/storage/collections/data/%s" % (quote(app, safe=""), quote(collection, safe="")), limit=1))
-        except Exception:
-            return None
+            got = self.get("/servicesNS/nobody/%s/storage/collections/data/%s" % (quote(app, safe=""), quote(collection, safe="")), limit=1)
+            return bool(got) if isinstance(got, list) else None
+        except Exception as exc:
+            return False if getattr(exc, "status", None) == 404 else None
 
     def readers(self):
-        off = []
-        try:
-            off = [str(d.get("rule_id") or d.get("_key")) for d in self._all("aeth_rule_state", {"state": "off"})]
-        except Exception:
-            pass
-        packs = []
-        try:
-            packs = [(str(d.get("rule_id")), d.get("spl")) for d in self._all("aeth_pack_rules", {"state": "live"}, "rule_id,spl")]
-        except Exception:
-            pass
-        return load_readers(off=off, packs=packs)
+        """What the app reads. A list that cannot be read raises: without it a log that a detection needs would look as if nobody read it."""
+        def records(*what):
+            try:
+                return self._all(*what)
+            except Exception as exc:
+                if isinstance(exc, (NoStore, KeyError)) or getattr(exc, "status", None) == 404:
+                    return []                           # no such collection yet: nothing was switched off, no pack is installed
+                raise
+        return load_readers(off=[str(d.get("rule_id") or d.get("_key")) for d in records("aeth_rule_state", {"state": "off"})],
+                            packs=[(str(d.get("rule_id")), d.get("spl")) for d in records("aeth_pack_rules", {"state": "live"}, "rule_id,spl")])
 
     def renames(self):
         """{sourcetype as it is stored: the name searches see}, from props.conf (what is stored under one name can be read under another)."""
@@ -1272,13 +1304,15 @@ class Splunk(object):
         try:
             return aeth_access.kv(self.s)[name].data
         except KeyError:
-            raise OptError("The Optimizer's store is not there yet. Restart Splunk once, then try again.")
+            raise NoStore("The Optimizer's store is not there yet. Restart Splunk once, then try again.")
 
     def _all(self, name, query, fields=None):
         data, out = self._data(name), []
         while True:
             got = data.query(query=json.dumps(query), sort="_key:1", limit=1000, skip=len(out), **({"fields": fields} if fields else {}))
-            out += [d for d in got if isinstance(d, dict)]
+            if not isinstance(got, list) or not all(isinstance(d, dict) for d in got):       # not a list of records: not an empty collection
+                raise OptError("The Optimizer's store could not be read (it gave no list of records).")
+            out += got
             if len(got) < 1000:
                 return out
 
@@ -1292,12 +1326,14 @@ class Splunk(object):
         """A record of the store, or None when there is none. Any other failure raises: what cannot be read is never taken for empty."""
         try:
             doc = self._data().query_by_id(key)
-        except OptError:
+        except NoStore:
             return None                                 # no collection yet: nothing was ever checked
         except Exception as exc:
             if isinstance(exc, KeyError) or getattr(exc, "status", None) == 404:
                 return None
             raise OptError("The Optimizer's store could not be read (%s)." % type(exc).__name__)
+        if not aeth_access.is_record(doc, key):
+            raise OptError("The Optimizer's store could not be read (it did not give the record).")
         return json.loads(doc.get("doc") or "null")
 
     def save(self, key, kind, value, at=None):
@@ -1329,7 +1365,7 @@ class Splunk(object):
     def changes(self):
         try:
             return [json.loads(d.get("doc") or "{}") for d in self._all(COLL, {"kind": "change"})]
-        except OptError:
+        except NoStore:
             return []
 
     def audit(self, event):
@@ -1389,14 +1425,19 @@ def day_gone(now):
 
 
 def app_use(sp, app, now):
-    """Whether somebody uses an app of the list: {used, text}. Its page opened in Splunk Web, or a record only a user makes."""
+    """Whether somebody uses an app of the list: {used, text}. Its page opened in Splunk Web, or a record only a user makes. None when its store
+    or Splunk's log could not be read: that is not "nobody"."""
     known, days = KNOWN_APPS[app], 30
-    if known["kv"] and sp.app_records(app, known["kv"]):
+    held = sp.app_records(app, known["kv"]) if known["kv"] else False
+    if held:
         return {"used": True, "text": "Its store holds a registered device."}
     rows = sp.search('index=_internal sourcetype=splunk_web_access "/app/%s/" | stats count' % known["page"], now - days * 86400, now)
-    n = int(num((rows or [{}])[0].get("count")))
+    count = (rows or [{}])[0].get("count")
+    n = int(num(count))
     if n:
         return {"used": True, "text": "Its page was opened %s in the last %d days." % ("once" if n == 1 else "%d times" % n, days)}
+    if held is None or count is None:
+        return None
     return {"used": False, "text": "Splunk's own log shows nobody who opened its page in the last %d days. %s" % (days, known["used"])}
 
 
@@ -1593,6 +1634,8 @@ def check(sp, by, span_h=24, now=None, log=lambda text: None):
         m = measure(sp, span_h, now, changes=changes)
         if "Log volume" not in m["measured"]:
             raise OptError("Splunk did not say how much it takes in, so nothing was stored. %s" % " ".join(m["problems"][:2]))
+        if "What the app reads" not in m["measured"]:   # with an empty list of readers every log would look as if nobody needed it
+            raise OptError("What this app reads could not be found out, so nothing was stored. %s" % " ".join(m["problems"][:2]))
         found, cover = find_all(m)
         review(sp, m, changes, now)
         sp.save("findings", "findings", merge(found, sp.load("findings") or [], in_force(changes), now), now)
@@ -1908,7 +1951,10 @@ def main():
             try:
                 who = aeth_access.caller(self.service)
                 admin = who["username"] == aeth_access.SYSTEM_USER or "admin_all_objects" in who["capabilities"]
-                me = {"username": who["username"], "admin": admin, "soc": admin or bool(aeth_access.caller_scope(self.service).get("all"))}
+                sc = {} if admin else aeth_access.caller_scope(self.service)
+                if sc.get("unread"):                 # the store did not answer: an analyst of the SOC must not be told that the page is not for him
+                    raise OptError(sc["unread"])
+                me = {"username": who["username"], "admin": admin, "soc": admin or bool(sc.get("all"))}
                 got = run(Splunk(self.service), self.action, me, str(self.id or "").strip(), self.value, int(self.span), lambda text: self.logger.warning("aethoptimize %s", text))
                 row.update(ok="1", result=json.dumps(got, sort_keys=True))
             except OptError as exc:

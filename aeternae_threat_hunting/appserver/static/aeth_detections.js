@@ -33,7 +33,12 @@ require(['splunkjs/mvc', 'splunkjs/mvc/simplexml/ready!'], function (mvc) {
   function search(spl) {
     return fetch(raw + '/search/jobs?output_mode=json', { method: 'POST', credentials: 'include',
       headers: { 'X-Splunk-Form-Key': key(), 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'exec_mode=oneshot&count=1&search=' + encodeURIComponent(spl) })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (j) { return (j.results || [])[0]; });
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (j) {
+        var said = (Array.isArray(j.messages) ? j.messages : []).filter(function (m) { return m && /^(FATAL|ERROR)$/i.test(m.type); })[0];
+        var row = (j.results || [])[0];
+        if (said && !row) throw new Error(String(said.text || 'the search failed').replace(/\.$/, ''));        // a search that failed is not "not in the catalogue"; an error beside the row does not spoil the row
+        return row;
+      });
   }
   /*pure:start*/
   function ruleQuery(id) {
@@ -59,7 +64,10 @@ require(['splunkjs/mvc', 'splunkjs/mvc/simplexml/ready!'], function (mvc) {
     if (box) box.parentNode.removeChild(box);
     box = el('section', { 'class': 'ae-detail', tabindex: '-1', 'aria-label': 'The chosen detection' }, [close, body]);
     close.addEventListener('click', shut);
-    document.querySelector('.dashboard-body').appendChild(box); document.body.classList.add('ae-detail-open');
+    var host = document.querySelector('.dashboard-body'); host.appendChild(box); document.body.classList.add('ae-detail-open');
+    // The box is fixed at the foot of the window. Splunk 10 has a navigation panel at the left of the page (Splunk 9 has none): the box starts where
+    // the page starts, so it never lies over that panel. Taken from the page as it stands, not from a version number; 0 where there is no panel.
+    try { box.style.left = Math.max(0, Math.round(host.getBoundingClientRect().left)) + 'px'; } catch (e) { /* the style sheet's left: 0 stays */ }
     box.focus({ preventScroll: true });
     search(ruleQuery(id)).then(function (d) {
       if (mine !== asked) return;
