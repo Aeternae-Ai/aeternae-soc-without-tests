@@ -2606,13 +2606,18 @@ require(['splunkjs/mvc/simplexml/ready!'], function () {
     });
   }
   var finishing = false;                 // Finish was pressed and is at work: another press starts nothing
-  document.getElementById('aeth-finish').addEventListener('click', function (e) {
+  var finishB = document.getElementById('aeth-finish');
+  finishB.addEventListener('click', function (e) {
     e.preventDefault();
     if (finishing) return;
+    // "Set everything up and check it" or an install is at work in this page (aeth_packs.js): leaving now would end it half done.
+    // While the button is off nothing is said: the line below it is the one the steps at work read the scan from.
+    if (window.aethSetupBusy && window.aethSetupBusy()) { if (!finishB.disabled) say('Setup is still working. Wait until it finishes, then open the Command center.', ''); return; }
     finishing = true;
+    window.aethSetupFinishing = true;
     saveSettings().then(function () { return call('POST', '/' + locale + '/splunkd/__raw/services/apps/local/' + APP, form({ configured: 'true' }), 'application/x-www-form-urlencoded'); })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); say('Setup is finished. Opening the Command center…', ''); return openWhenServed('/' + locale + '/app/' + APP + '/aeth_soc'); })
-      .catch(function (er) { say(er.clients || er.asIs ? er.message : 'Could not finish setup (' + er.message + '). You need the admin role.', 'err'); }).then(function () { finishing = false; });
+      .catch(function (er) { say(er.clients || er.asIs ? er.message : 'Could not finish setup (' + er.message + '). You need the admin role.', 'err'); }).then(function () { finishing = false; window.aethSetupFinishing = false; });
   });
   /* Queue: the noise governor, kept in aeth_settings key "queue" (field governor = alerts per rule per client in 24 hours; TENANCY.md).
      Off by default: what hits becomes an alert. Other fields of the record are kept as they are. */
