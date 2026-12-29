@@ -3,7 +3,7 @@
 A security operations center inside your own Splunk, free for everyone, by Aeternae Research. This repository holds two
 things that belong together:
 
-* **the app as it goes to Splunkbase**: [Aeternae SOC](https://github.com/Aeternae-Ai/aeternae-soc) 0.11.0 build 185 without
+* **the app as it goes to Splunkbase**: [Aeternae SOC](https://github.com/Aeternae-Ai/aeternae-soc) 0.11.0 build 186 without
   its detections and without their test events, and
 * **the detections**, as the file that the app's Setup fetches from here and installs.
 
@@ -15,7 +15,7 @@ things that belong together:
 
 ## Install
 
-1. **Install the app**: from Splunkbase, or `dist/aeternae-soc-community-0.11.0-build185-without-detections.tar.gz` from here in
+1. **Install the app**: from Splunkbase, or `dist/aeternae-soc-community-0.11.0-build186-without-detections.tar.gz` from here in
    Splunk Web as an admin (the gear next to Apps, **Install app from file**).
 2. **Open the app.** It opens on **Setup**. Press **Set everything up and check it**.
 
@@ -26,7 +26,7 @@ alone. You have to be an admin, and Splunk needs write access to the app's own f
 proxy needs it in the environment it is started with (`HTTPS_PROXY`).
 
 **A Splunk that cannot reach GitHub.** Fetch
-[`aeternae-soc-community-0.11.0-build185-detections.tar.gz`](https://github.com/Aeternae-Ai/aeternae-soc-without-tests/raw/main/dist/aeternae-soc-community-0.11.0-build185-detections.tar.gz)
+[`aeternae-soc-community-0.11.0-build186-detections.tar.gz`](https://github.com/Aeternae-Ai/aeternae-soc-without-tests/raw/main/dist/aeternae-soc-community-0.11.0-build186-detections.tar.gz)
 on another computer, compare its checksum (below), put it under its own name into
 `$SPLUNK_HOME/etc/apps/aeternae_threat_hunting/local/` on the Splunk server, and press the same button. The app installs that
 file, and only if it is the one this build was made with.
@@ -35,11 +35,11 @@ file, and only if it is the one this build was made with.
 
    Linux:
 
-       tar -xzf aeternae-soc-community-0.11.0-build185-detections.tar.gz -C "$SPLUNK_HOME/etc/apps"
+       tar -xzf aeternae-soc-community-0.11.0-build186-detections.tar.gz -C "$SPLUNK_HOME/etc/apps"
 
    Windows, in a PowerShell started as administrator (`tar` is part of Windows 10 and later):
 
-       tar -xzf aeternae-soc-community-0.11.0-build185-detections.tar.gz -C "C:\Program Files\Splunk\etc\apps"
+       tar -xzf aeternae-soc-community-0.11.0-build186-detections.tar.gz -C "C:\Program Files\Splunk\etc\apps"
 
    It writes into the folder `aeternae_threat_hunting` and nowhere else: `default/savedsearches.conf`, the catalogue
    `lookups/aeth_detections.csv`, the 60 lookups `lookups/escu_*.csv`, the packs in `appserver/static/packs/`,
@@ -58,9 +58,9 @@ Good to know:
 * Installing the detections needs the file system of the Splunk server. It does not work on Splunk Cloud.
 * Your virus scanner may object to the detections file. What is in it is text for Splunk to search with; nothing in it is a
   program.
-* Where it ran: builds 183, 184 and 185 were installed this way on a Splunk Enterprise 10.9.0.3 on Linux (a test copy without data): first run,
+* Where it ran: builds 183 to 186 were installed this way on a Splunk Enterprise 10.9.0.3 on Linux (a test copy without data): first run,
   all four packs, all 15 pages. The app was developed on one Splunk Enterprise 9.0.0 on Windows, where build 180 was tested;
-  builds 181 to 185 have not been run on 9.0.0, and never on Windows by us. Tell us what you see. Every other step, and what to
+  builds 181 to 186 have not been run on 9.0.0, and never on Windows by us. Tell us what you see. Every other step, and what to
   do when one goes wrong: the
   [installation and setup manual](https://github.com/Aeternae-Ai/aeternae-soc/blob/main/docs/install/README.md).
 
@@ -75,7 +75,7 @@ one.
 
 ## What the package without detections holds, and what it does not
 
-It is the whole app: all pages, the alert queue, tickets, the AI assistant, the commands, Setup, 207 files. Taken out are:
+It is the whole app: all pages, the alert queue, tickets, the AI assistant, the commands, Setup, 208 files. Taken out are:
 
 | Taken out | What stays in its place |
 |---|---|
@@ -95,12 +95,12 @@ check of them (`| aethbrand`) answers the same.
 
 | File | SHA-256 |
 |---|---|
-| `aeternae-soc-community-0.11.0-build185-without-detections.tar.gz`, the app for Splunkbase | `c643526afd3327824741a775740553267ac687a27024c612ba205c25e3750782` |
-| `aeternae-soc-community-0.11.0-build185-detections.tar.gz`, the detections | `e068438bc7825ffef23d26b4262c5ed0ce493ab5b5ace06e6eae4644e2bf4e88` |
-| `aeternae-soc-community-0.11.0-build185-tests.tar.gz`, the test events (in the other repository) | `418dde19a4aae80d478c8e81f7c3c0060540a6c2738bb3bd4c0784152331d7ef` |
-| `aeternae-soc-community-0.11.0-build185-without-tests.tar.gz`, the app with detections, without test events | `4a33c6d952ddbe1c1c0bbaf5c1c50390879d47209546fec00c177a1ab19ce94a` |
-| `aeternae-soc-community-0.11.0-build185.tgz`, the complete app | `6a6355e956013bb6c9928793bbe8141eaa338188b7bf58d19df67155df8fcc33` |
-| `aeternae-soc-community-0.11.0-build184-detections.tar.gz` and `aeternae-soc-community-0.11.0-build183-detections.tar.gz`, the detections of builds 184 and 183: kept in `dist/`, because an installed build fetches the file of its own number | `08ba86a7f89e9b6f67586441db9eae159b2903e6492423dc81e95fd16ed39846` and `7aee986cdf050efc2d08ddefff47e0df846a63a2e71485928ab3b6fb7d284548` |
+| `aeternae-soc-community-0.11.0-build186-without-detections.tar.gz`, the app for Splunkbase | `e000d882eb0a7ca335c738f9a51997ac5658368f11f871e05f6cae310f9641b2` |
+| `aeternae-soc-community-0.11.0-build186-detections.tar.gz`, the detections | `7533784ff81871aa0d428674723e4fc94d311b30a9515e8a81fea32cc2bb1dcf` |
+| `aeternae-soc-community-0.11.0-build186-tests.tar.gz`, the test events (in the other repository) | `54ce325189d91cb02c56c30f34b724c6912746a59859fccc3cc8613ed377aede` |
+| `aeternae-soc-community-0.11.0-build186-without-tests.tar.gz`, the app with detections, without test events | `1738c4c96eeea1ecacdd9dad6142555e57e240a6cc3067b336c674ef8613c733` |
+| `aeternae-soc-community-0.11.0-build186.tgz`, the complete app | `169f1938fe7b2255c7a0f3c8ad25312ae2b49e05c8e6147afb8a9c186abf5b4e` |
+| `aeternae-soc-community-0.11.0-build185-detections.tar.gz`, `aeternae-soc-community-0.11.0-build184-detections.tar.gz` and `aeternae-soc-community-0.11.0-build183-detections.tar.gz`, the detections of builds 185, 184 and 183: kept in `dist/`, because an installed build fetches the file of its own number | `e068438bc7825ffef23d26b4262c5ed0ce493ab5b5ace06e6eae4644e2bf4e88`, `08ba86a7f89e9b6f67586441db9eae159b2903e6492423dc81e95fd16ed39846` and `7aee986cdf050efc2d08ddefff47e0df846a63a2e71485928ab3b6fb7d284548` |
 
 The same lines are in `dist/SHA256SUMS.txt`: `sha256sum -c SHA256SUMS.txt --ignore-missing` in `dist/` on Linux,
 `Get-FileHash <file>` in PowerShell. The last two files are not kept here and are listed so that the set is whole: the complete
