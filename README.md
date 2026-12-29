@@ -18,6 +18,8 @@ things that belong together:
 1. **Install the app**: from Splunkbase, or `dist/aeternae-soc-community-0.11.0-build190-without-detections.tar.gz` from here in
    Splunk Web as an admin (the gear next to Apps, **Install app from file**).
 2. **Open the app.** It opens on **Setup**. Press **Set everything up and check it**.
+3. **Restart Splunk once** when it asks, then say who works the queue under **Setup > Access** and press **Finish setup** at the
+   foot of the page. Nothing else marks the app as set up, and Finish opens the Command center.
 
 That is all. The app fetches its detections from this repository, checks that they are the file this build was made with (size
 and SHA-256, which the app carries in `default/aeth_detections_source.json`), installs them and goes on with the rest of the
