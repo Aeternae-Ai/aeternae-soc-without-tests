@@ -112,7 +112,7 @@ check of them (`| aethbrand`) answers the same.
 
 The same lines are in `dist/SHA256SUMS.txt`: `sha256sum -c SHA256SUMS.txt --ignore-missing` in `dist/` on Linux,
 `Get-FileHash <file>` in PowerShell. `...-without-tests.tar.gz` and the `.tgz` are not kept here and are listed so that the set is whole:
-the complete package belongs on the Releases page of the main repository, and the pipeline makes the other out of it (below). `FILES.sha256` has the checksum of every file of the app folder as it is in this repository:
+both are on the Releases page of the main repository, and the pipeline makes them (below). `FILES.sha256` has the checksum of every file of the app folder as it is in this repository:
 `sha256sum -c FILES.sha256` at the top of a checkout.
 
 ## In this repository
