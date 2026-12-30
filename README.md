@@ -65,7 +65,7 @@ Good to know:
   Build 191 was installed over build 190 on the same Splunk, which has held public practice data since build 190: first run, all 15
   pages, every Setup control and every search command. Build 192 was unpacked over build 191 there: first run, all 15 pages, and what
   it changes in Setup. Build 193, the security repairs, went over that: all 15 pages, the four packs, a hostile pack, a client's login and the
-  AI's search tool. What was tested on it and what was not, in one list:
+  AI's search tool. Then it was installed afresh from the file here, and fetched its detections from here. What was tested on it and what was not, in one list:
   [release notes](https://github.com/Aeternae-Ai/aeternae-soc/blob/main/docs/RELEASE-NOTES.md). The app was developed on one Splunk Enterprise 9.0.0 on Windows, where build 180 was tested;
   builds 181 to 193 have not been run on 9.0.0, and never on Windows by us. Tell us what you see. Every other step, and what to
   do when one goes wrong: the
