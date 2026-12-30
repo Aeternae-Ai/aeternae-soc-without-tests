@@ -12,3 +12,4 @@ e2e0e8f7d6f3a5e9381cb8af1e6cfd9d43c5aef37743a8de4b5d37088229b0ba  aeternae-soc-c
 e068438bc7825ffef23d26b4262c5ed0ce493ab5b5ace06e6eae4644e2bf4e88  aeternae-soc-community-0.11.0-build185-detections.tar.gz
 08ba86a7f89e9b6f67586441db9eae159b2903e6492423dc81e95fd16ed39846  aeternae-soc-community-0.11.0-build184-detections.tar.gz
 7aee986cdf050efc2d08ddefff47e0df846a63a2e71485928ab3b6fb7d284548  aeternae-soc-community-0.11.0-build183-detections.tar.gz
+6c17dfe466e549f96422bb937a7493cc06ef1a1995285400aae6cf05ebbfab1e  aeternae-soc-community-0.11.0-build191-without-detections.tar.gz
